@@ -1,0 +1,17 @@
+# DRAFT - user unit. Re-runs lighting-sync.service whenever the palette
+# writer updates palette.json. lighting-sync itself de-duplicates, so
+# frequent `t` updates that do not change mode/colour cost one quick no-op.
+[Unit]
+Description=Watch rice palette.json for lighting changes
+
+[Path]
+# PathChanged fires on close-after-write; systemd also watches the parent
+# directory, so an atomic write (tmp file + rename) is picked up as well.
+PathChanged=%h/.local/state/rice/palette.json
+PathChanged=%h/.local/state/rice/lighting-override
+Unit=lighting-sync.service
+TriggerLimitIntervalSec=30
+TriggerLimitBurst=10
+
+[Install]
+WantedBy=default.target

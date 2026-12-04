@@ -1,0 +1,14 @@
+# DRAFT - optional user unit. Keeps one OpenRGB instance owning the devices
+# so `openrgb` CLI calls from lighting-sync auto-connect to it (fast: no
+# re-detection each run). Without it lighting-sync still works, just slower.
+[Unit]
+Description=OpenRGB SDK server (localhost only)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/openrgb --server --server-host 127.0.0.1 --noautoconnect
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

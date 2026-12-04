@@ -1,0 +1,6 @@
+[Unit]
+Description=Watchlist saved: refresh now and report invalid tickers
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/data/.venv/bin/rice-data ticker --force

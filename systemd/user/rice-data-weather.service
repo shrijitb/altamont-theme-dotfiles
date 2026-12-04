@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh local weather (Open-Meteo) for the home tile
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/data/.venv/bin/rice-data weather
+Nice=10

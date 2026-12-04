@@ -1,0 +1,4 @@
+# Epomaker HE75 V2 (USB 3151:5054, wired): let the logged-in user's Chromium reach it over WebHID,
+# so Epomaker Hub (https://hub.epomaker.com) can set the lighting. The colour is saved on the keyboard.
+# Matched by USB vendor:product (never /dev/hidrawN). Remove this file to revert to root-only access.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", ATTRS{idProduct}=="5054", TAG+="uaccess"

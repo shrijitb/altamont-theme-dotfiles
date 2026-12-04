@@ -1,0 +1,18 @@
+# DRAFT - optional SYSTEM unit (needs root to install, /etc/systemd/system/).
+# USB RGB controllers often reset to firmware rainbow after suspend. System
+# sleep hooks run as root, so this just pokes the user's sync with --force.
+# Replace YOUR_USER and YOUR_UID (`id -u`). Alternative without root: a hypridle `after_sleep_cmd =
+# ~/.local/bin/lighting-sync --force`.
+[Unit]
+Description=Re-apply rice lighting after resume
+After=suspend.target hibernate.target hybrid-sleep.target
+
+[Service]
+Type=oneshot
+User=YOUR_USER
+Environment=XDG_RUNTIME_DIR=/run/user/YOUR_UID
+ExecStartPre=/usr/bin/sleep 3
+ExecStart=/home/YOUR_USER/.local/bin/lighting-sync --force
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target

@@ -1,0 +1,5 @@
+# RX 9060 XT (1002:7590): use the 3D_FULL_SCREEN power profile so the GPU ramps fast enough
+# for a 240 Hz desktop. Default (BOOTUP_DEFAULT, auto) caused ~21 ms clock-switch stalls while
+# dragging/resizing windows; measured 2026-11-30 (see dotfiles checks/perf notes).
+# If LACT is installed later, move this setting into LACT and delete this rule.
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="amdgpu", ATTRS{vendor}=="0x1002", ATTRS{device}=="0x7590", ATTR{device/power_dpm_force_performance_level}="manual", ATTR{device/pp_power_profile_mode}="1"

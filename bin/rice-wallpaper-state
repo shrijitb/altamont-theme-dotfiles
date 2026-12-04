@@ -1,0 +1,119 @@
+#!/usr/bin/env -S python3 -I
+"""Which Altamont wallpaper loop should be on screen right now?
+
+Prints JSON: {"season", "key", "weather", "want": <clip name>, "clip": <best clip on disk or "">, "clips_dir"}.
+- key: time-of-day keyframe from the real sun position at [location] in theme/palette.toml (offline NOAA formulas, no web call)
+- weather: from the rice-data weather cache (~/.cache/rice/weather.json), last good reading if stale
+- season: the Altamont hills' calendar (green after the winter rains, gold through the dry season)
+`--list` prints every clip for the current season in build priority order (used by rice-wallpaper-build).
+Standard library only, so a system Python update can't break it.
+"""
+import datetime as dt
+import json
+import math
+import os
+import sys
+import tomllib
+
+HOME = os.path.expanduser("~")
+PALETTE = os.environ.get("RICE_PALETTE") or os.path.join(HOME, "dotfiles/theme/palette.toml")
+ALTAMONT = (37.737, -121.651)  # the scene's own spot, if palette.toml has no usable [location]
+
+
+def location() -> tuple[float, float]:
+    try:
+        with open(PALETTE, "rb") as f:
+            loc = tomllib.load(f)["location"]
+        return float(loc["lat"]), float(loc["lon"])
+    except (OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
+        return ALTAMONT
+
+
+LAT, LON = location()
+CLIPS = os.path.join(HOME, ".cache/rice/wallpaper/clips")
+WEATHER = os.path.join(HOME, ".cache/rice/weather.json")
+KEYS = ["dawn", "morning", "day", "afternoon", "golden", "dusk", "night"]
+WEATHERS = ["clear", "overcast", "fog", "rain"]
+
+
+def sun(now_utc: dt.datetime) -> tuple[float, float, bool]:
+    """Sun elevation and azimuth (degrees) and whether it is before solar noon (NOAA approximation)."""
+    doy = now_utc.timetuple().tm_yday
+    hr = now_utc.hour + now_utc.minute / 60 + now_utc.second / 3600
+    g = 2 * math.pi / 365 * (doy - 1 + (hr - 12) / 24)
+    eqt = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g) - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g)
+            + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    tst = (hr * 60 + eqt + 4 * LON) % 1440            # true solar time, minutes (wraps at UTC midnight)
+    ha = math.radians(tst / 4 - 180)
+    lat = math.radians(LAT)
+    cosz = math.sin(lat) * math.sin(decl) + math.cos(lat) * math.cos(decl) * math.cos(ha)
+    zen = math.acos(max(-1, min(1, cosz)))
+    elev = 90 - math.degrees(zen)
+    az = math.degrees(math.atan2(math.sin(ha), math.cos(ha) * math.sin(lat) - math.tan(decl) * math.cos(lat))) + 180
+    return elev, az % 360, ha < 0
+
+
+def keyframe(elev: float, morning: bool) -> str:
+    if elev < -6:
+        return "night"
+    if morning:
+        return "dawn" if elev < 3 else "morning" if elev < 20 else "day"
+    return "day" if elev >= 22 else "afternoon" if elev >= 11 else "golden" if elev >= 1 else "dusk"
+
+
+def season(d: dt.date) -> str:
+    # Altamont: hills green up after the first winter rains, olive in transition, gold through the dry season
+    if d.month in (1, 2, 3, 4):
+        return "green"
+    if d.month in (5, 12):
+        return "turning"
+    return "gold"
+
+
+def weather() -> str:
+    try:
+        icon = json.load(open(WEATHER)).get("icon", "clear")
+    except (OSError, ValueError):
+        icon = "clear"
+    return {"clear": "clear", "partly": "clear", "cloudy": "overcast", "fog": "fog",
+            "drizzle": "rain", "rain": "rain", "storm": "rain", "snow": "overcast"}.get(icon, "clear")
+
+
+def name(s: str, k: str, w: str) -> str:
+    return f"{s}-{k}-{w}"
+
+
+def best_available(s: str, k: str, w: str) -> str:
+    """Exact clip if rendered; otherwise the closest stand-in (same time other weather, then neighbouring times)."""
+    have = {f[:-4] for f in os.listdir(CLIPS) if f.endswith(".mkv")} if os.path.isdir(CLIPS) else set()
+    order = [name(s, k, w), name(s, k, "clear")]
+    i = KEYS.index(k)
+    for d in (1, -1, 2, -2, 3, -3):
+        order.append(name(s, KEYS[(i + d) % len(KEYS)], w))
+        order.append(name(s, KEYS[(i + d) % len(KEYS)], "clear"))
+    order += sorted(have)                                  # anything at all beats a blank screen
+    return next((c for c in order if c in have), "")
+
+
+def main() -> None:
+    now = dt.datetime.now(dt.timezone.utc)
+    if os.environ.get("RICE_WALLPAPER_AT"):               # testing: RICE_WALLPAPER_AT=2026-12-02T16:30:00-08:00
+        now = dt.datetime.fromisoformat(os.environ["RICE_WALLPAPER_AT"]).astimezone(dt.timezone.utc)
+    elev, az, morning = sun(now)
+    s, k, w = season(now.astimezone().date()), keyframe(elev, morning), weather()
+    if "--list" in sys.argv:
+        # build order: what's needed now, then the rest of today in this weather, then other weathers
+        i = KEYS.index(k)
+        ring = [KEYS[(i + d) % len(KEYS)] for d in range(len(KEYS))]
+        out = [name(s, kk, w) for kk in ring] + [name(s, kk, ww) for ww in WEATHERS if ww != w for kk in ring]
+        print("\n".join(out))
+        return
+    clip = best_available(s, k, w)
+    rev = int(os.path.getmtime(os.path.join(CLIPS, clip + ".mkv"))) if clip else 0   # rebuilt clip -> reload
+    print(json.dumps({"season": s, "key": k, "weather": w, "elev": round(elev, 2), "az": round(az, 1),
+                      "want": name(s, k, w), "clip": clip, "rev": rev, "clips_dir": CLIPS}))
+
+
+if __name__ == "__main__":
+    main()

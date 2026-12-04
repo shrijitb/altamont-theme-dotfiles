@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-apply the rice palette when palette.toml is edited
+
+[Path]
+PathChanged=%h/dotfiles/theme/palette.toml
+Unit=rice-theme.service
+
+[Install]
+WantedBy=default.target

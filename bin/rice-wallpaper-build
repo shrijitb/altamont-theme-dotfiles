@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Render any missing Altamont wallpaper loops for the current season, most-needed first
+# (the clip for right now, then the rest of today in this weather, then the other weathers).
+# Each loop: 576 frames (48 s at 12 fps), rendered through render.sh (discrete GPU, nice, 7 GB cap), then encoded
+# lossless at 2x the art-pixel grid into ~/.cache/rice/wallpaper/clips/<season>-<key>-<weather>.mkv.
+# usage: rice-wallpaper-build [--max N] [--list]
+set -euo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+blender_dir="$here/../wallpaper/blender"
+clips="$HOME/.cache/rice/wallpaper/clips"; tmp="$HOME/.cache/rice/wallpaper/tmp"
+mkdir -p "$clips" "$tmp"
+max=999
+[ "${1:-}" = "--max" ] && max=$2
+if [ "${1:-}" = "--list" ]; then "$here/rice-wallpaper-state" --list; exit 0; fi
+
+exec 9>"$tmp/.lock"
+flock -n 9 || { echo "rice-wallpaper-build: already running"; exit 0; }
+
+done_n=0
+while read -r name <&3; do   # list on fd 3: blender/ffmpeg read stdin and ate list lines
+  [ -f "$clips/$name.mkv" ] && continue
+  [ "$done_n" -ge "$max" ] && break
+  IFS=- read -r season key weather <<<"$name"
+  echo "rendering $name"
+  rm -rf "$tmp/frames"; mkdir -p "$tmp/frames"
+  RICE_SCENE=altamont "$blender_dir/render.sh" --season "$season" --key "$key" --weather "$weather" \
+    --samples 24 --frames 576 --fps 12 --loop 48 --outdir "$tmp/frames" < /dev/null > "$tmp/last.log" 2>&1 \
+    || { echo "render failed for $name (see $tmp/last.log)"; continue; }
+  "$blender_dir/encode.sh" "$tmp/frames" 12 5 --native-only < /dev/null > /dev/null
+  mv "$tmp/frames/loop-native.mkv" "$clips/$name.mkv"
+  rm -rf "$tmp/frames"
+  done_n=$((done_n + 1))
+  echo "done $name"
+done 3< <("$here/rice-wallpaper-state" --list)
+echo "rice-wallpaper-build: $done_n new clip(s); $(ls "$clips" | wc -l) in $clips"

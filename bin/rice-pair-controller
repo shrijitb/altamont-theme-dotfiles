@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Pair a Bluetooth game controller in one go: scan, wait for it, pair, trust, connect.
+# Usage: rice-pair-controller [seconds]   (default 120). Put the pad in pairing mode first.
+# Matches gamepads by BlueZ icon (input-gaming) or name (Xbox/PXN/8BitDo pads often call themselves
+# "Xbox Wireless Controller"). Stale half-paired records are removed first, which is what made
+# pairing fail with "Page Timeout" / "already connected".
+set -u
+WINDOW=${1:-120}
+PATTERN='controller|gamepad|xbox|dualsense|dualshock|joy-?con|8bitdo|pro con|pxn'
+say() { printf '%s %s\n' "$(date +%T)" "$*"; }
+
+is_pad() {  # $1 = MAC
+    local info; info=$(bluetoothctl info "$1" 2>/dev/null) || return 1
+    grep -q 'Icon: input-gaming' <<<"$info" || grep -qiE "Name: .*($PATTERN)" <<<"$info"
+}
+
+bluetoothctl power on >/dev/null
+# The adapter is not pairable (= not bondable) unless a settings app asks: without this BlueZ pairs
+# but stores no key ("Bonded: no"), and the pad is forgotten at the next restart or power-off.
+bluetoothctl pairable on >/dev/null
+# A pad that is already bonded but just switched on (e.g. PXN in PS4 mode, Home+Y) does not always
+# call the PC itself: try calling it first, for ~20 s, before falling back to a fresh pairing.
+for mac in $(bluetoothctl devices Bonded 2>/dev/null | awk '{print $2}'); do
+    is_pad "$mac" || continue
+    bluetoothctl info "$mac" | grep -q 'Connected: yes' && { say "$mac already connected"; bluetoothctl pairable off >/dev/null; exit 0; }
+    for _ in 1 2 3 4 5 6; do
+        if bluetoothctl --timeout 8 connect "$mac" 2>&1 | grep -q 'Connection successful' \
+           || bluetoothctl info "$mac" | grep -q 'Connected: yes'; then
+            say "reconnected bonded controller $mac"
+            notify-send -a Bluetooth "Controller connected" "$(bluetoothctl info "$mac" | sed -n 's/^\s*Name: //p')" 2>/dev/null
+            bluetoothctl pairable off >/dev/null; exit 0
+        fi
+        sleep 1
+    done
+done
+
+# drop half-paired pads from earlier attempts
+for mac in $(bluetoothctl devices | awk '{print $2}'); do
+    if is_pad "$mac" && bluetoothctl info "$mac" | grep -q 'Paired: no'; then
+        say "removing stale record $mac"; bluetoothctl remove "$mac" >/dev/null
+    fi
+done
+
+say "scanning for ${WINDOW}s; controller must be in pairing mode (fast-flashing light)"
+bluetoothctl --timeout "$WINDOW" scan on >/dev/null 2>&1 &
+scan=$!
+trap 'kill $scan 2>/dev/null; bluetoothctl scan off >/dev/null 2>&1; bluetoothctl pairable off >/dev/null 2>&1' EXIT
+
+deadline=$((SECONDS + WINDOW))
+while [ $SECONDS -lt $deadline ]; do
+    for mac in $(bluetoothctl devices | awk '{print $2}'); do
+        is_pad "$mac" || continue
+        bluetoothctl info "$mac" | grep -q 'Paired: yes' && continue
+        name=$(bluetoothctl info "$mac" | sed -n 's/^\s*Name: //p')
+        say "found $name ($mac): pairing"
+        if bluetoothctl --timeout 30 pair "$mac" 2>&1 | grep -qE 'Pairing successful|AlreadyExists'; then
+            bluetoothctl info "$mac" | grep -q 'Bonded: yes' || say "warning: paired but not bonded (it may be forgotten after a restart)"
+            bluetoothctl trust "$mac" >/dev/null
+            if bluetoothctl --timeout 20 connect "$mac" 2>&1 | grep -q 'Connection successful'; then
+                say "paired, trusted and connected: $name"
+                notify-send -a Bluetooth "Controller paired" "$name is connected and will reconnect automatically." 2>/dev/null
+                exit 0
+            fi
+            say "paired and trusted but connect failed; press the controller's home button to connect"
+            exit 0
+        fi
+        say "pair attempt failed (controller left pairing mode?); retrying while the scan runs"
+        bluetoothctl remove "$mac" >/dev/null 2>&1
+        sleep 2
+    done
+    sleep 1
+done
+say "no controller paired within ${WINDOW}s"
+notify-send -a Bluetooth "Pairing failed" "No controller answered. Hold its pair button until the light flashes fast, then try again." 2>/dev/null
+exit 1

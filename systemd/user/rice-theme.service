@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply the rice palette (sun-driven cream/forest blend)
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/theme/.venv/bin/rice-theme apply

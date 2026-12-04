@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rice-data"
+version = "0.1.0"
+description = "Local data feeds for the rice home tile: watchlist prices (yfinance) and local weather (Open-Meteo)"
+requires-python = ">=3.12"
+dependencies = ["yfinance>=0.2.50"]
+
+[project.scripts]
+rice-data = "rice_data.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+# uv-managed interpreter, not /usr/bin/python3: a CachyOS Python bump (3.14 -> 3.15) would
+# otherwise orphan the venv's site-packages and break the service.
+[tool.uv]
+python-preference = "only-managed"

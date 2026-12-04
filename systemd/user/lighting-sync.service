@@ -1,0 +1,12 @@
+[Unit]
+Description=Theme the RGB devices (OpenRGB: motherboard, mouse; trcc: cooler)
+After=trccd.service
+Wants=trccd.service
+
+[Service]
+# user units do not see ~/.local/bin (where uv puts trcc)
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Type=oneshot
+ExecStartPre=/bin/sleep 3
+ExecStart=%h/.local/bin/lighting-sync
+TimeoutStartSec=120

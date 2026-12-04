@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""lighting-sync: push the rice palette to every controllable RGB device.
+
+Python 3 stdlib only. Installed by step 7 (see ~/dotfiles/hardware/REPORT.md).
+
+Reads ~/.local/state/rice/palette.json (schema: {"t", "mode", "current",
+"day", "night"}) and applies two colours to hardware:
+
+    primary   night: palette accent        day: warm white tinted by ochre
+    secondary night: palette accent_deep   day: palette ochre
+
+Backends (each skipped with a warning if its CLI is missing):
+    openrgb   ASUS Aura USB motherboard controller (0b05:19af) and the
+              Razer Lancehead TE (1532:0060), via the `openrgb` CLI. The CLI
+              auto-connects to a running `openrgb --server` if there is one.
+    trcc      Thermalright cooler LEDs (0416:8001) via `trcc led ...`.
+    openrazer Razer mouse via the OpenRazer daemon on the session D-Bus
+              (`gdbus`). Off by default: use it INSTEAD of openrgb for the
+              mouse, never both (see REPORT.md).
+
+It only touches hardware when the resolved colours/mode differ from the last
+successful run (state file), unless --force. --dry-run prints every command
+and writes nothing, not even the state file.
+
+A persistent manual override can be set by writing a hex colour into
+~/.local/state/rice/lighting-override (delete the file to clear it);
+--color HEX is a one-shot override that wins over everything.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rice"
+DEFAULT_PALETTE = STATE_DIR / "palette.json"
+DEFAULT_STATE = STATE_DIR / "lighting-sync.state.json"
+DEFAULT_OVERRIDE = STATE_DIR / "lighting-override"
+
+WARM_WHITE = (255, 226, 184)  # ~3500K-ish warm white base for day mode
+DAY_OCHRE_MIX = 0.25          # how far the day primary leans toward ochre
+
+TRCC_KEY = "0416:8001"
+
+# OpenRGB device selectors (name substring, >= 3 chars) -> colour role.
+# Adjust after running `openrgb --list-devices` on the real machine.
+# Full names as `openrgb --list-devices` prints them: names are stable, indices are not.
+# Empty since 2026-12-01: the board has nothing on its ARGB headers, and the Razer Lancehead TE
+# ignores every OpenRGB 1.1 write (CLI, by name or index, and via the SDK server; even "off"),
+# see hardware/REPORT.md. Add a ("full device name", "primary") pair here if a device starts working.
+OPENRGB_TARGETS: list[tuple[str, str]] = []
+TRCC_ROLE = "primary"   # one colour on every device: dark green at night, cream by day
+OPENRAZER_ROLE = "primary"
+
+HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$")
+
+RGB = tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What should be shown on the hardware."""
+
+    off: bool
+    mode: str
+    primary: RGB
+    secondary: RGB
+    source: str  # "palette" | "override-file" | "cli"
+
+    def signature(self, backends: list[str]) -> dict[str, Any]:
+        return {
+            "off": self.off,
+            "mode": self.mode,
+            "primary": to_hex(self.primary),
+            "secondary": to_hex(self.secondary),
+            "backends": sorted(backends),
+        }
+
+
+class PaletteError(Exception):
+    pass
+
+
+def parse_hex(value: str) -> RGB:
+    """Parse #rrggbb or #rrggbbaa; alpha scales brightness (LEDs have no alpha)."""
+    m = HEX_RE.match(value.strip())
+    if not m:
+        raise PaletteError(f"not a hex colour: {value!r}")
+    rgb = bytes.fromhex(m.group(1))
+    alpha = int(m.group(2), 16) / 255 if m.group(2) else 1.0
+    return (round(rgb[0] * alpha), round(rgb[1] * alpha), round(rgb[2] * alpha))
+
+
+def to_hex(rgb: RGB) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def mix(a: RGB, b: RGB, k: float) -> RGB:
+    return (
+        round(a[0] + (b[0] - a[0]) * k),
+        round(a[1] + (b[1] - a[1]) * k),
+        round(a[2] + (b[2] - a[2]) * k),
+    )
+
+
+def load_palette(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise PaletteError(f"palette not found: {path}") from e
+    except json.JSONDecodeError as e:
+        raise PaletteError(f"palette is not valid JSON: {path}: {e}") from e
+    if not isinstance(data, dict):
+        raise PaletteError("palette root must be an object")
+    mode = data.get("mode")
+    if mode not in ("day", "night"):
+        raise PaletteError(f"palette.mode must be 'day' or 'night', got {mode!r}")
+    # Prefer the fixed per-mode set so the LEDs do not chase every step of the
+    # continuous `t` blend; fall back to `current`.
+    tokens = data.get(mode) or data.get("current")
+    if not isinstance(tokens, dict):
+        raise PaletteError(f"palette has neither '{mode}' nor 'current' token map")
+    return {"mode": mode, "tokens": tokens}
+
+
+def token(tokens: dict[str, Any], name: str) -> RGB:
+    value = tokens.get(name)
+    if not isinstance(value, str):
+        raise PaletteError(f"palette token {name!r} missing")
+    return parse_hex(value)
+
+
+def read_override(path: Path) -> RGB | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    return parse_hex(text) if text else None
+
+
+def build_plan(args: argparse.Namespace) -> Plan:
+    if args.off:
+        return Plan(True, "off", (0, 0, 0), (0, 0, 0), "cli")
+    if args.color:
+        c = parse_hex(args.color)
+        return Plan(False, "override", c, c, "cli")
+    override = read_override(args.override_file)
+    if override is not None:
+        return Plan(False, "override", override, override, "override-file")
+
+    pal = load_palette(args.palette)
+    tokens = pal["tokens"]
+    if pal["mode"] == "night":
+        primary = secondary = token(tokens, "accent_deep")      # dark forest green
+    else:
+        primary = secondary = mix(WARM_WHITE, token(tokens, "ochre"), DAY_OCHRE_MIX)  # cream
+    return Plan(False, pal["mode"], primary, secondary, "palette")
+
+
+# --------------------------------------------------------------------------- backends
+
+
+def openrgb_cmds(plan: Plan) -> list[list[str]]:
+    # One invocation, several -d selections: detection runs once.
+    cmd = ["openrgb", "--noautoconnect"]  # talk to the devices directly; no SDK server needed
+    for selector, role in OPENRGB_TARGETS:
+        colour = plan.primary if role == "primary" else plan.secondary
+        cmd += ["-d", selector, "-m", "static", "-c", to_hex(colour).lstrip("#").upper()]
+    return [cmd]
+
+
+def trcc_cmds(plan: Plan) -> list[list[str]]:
+    if plan.off:
+        return [["trcc", "led", "toggle", TRCC_KEY, "off"]]
+    colour = plan.primary if TRCC_ROLE == "primary" else plan.secondary
+    return [
+        ["trcc", "led", "toggle", TRCC_KEY, "on"],
+        ["trcc", "led", "mode", TRCC_KEY, "static"],
+        ["trcc", "led", "color", TRCC_KEY, to_hex(colour)],
+    ]
+
+
+def openrazer_serials(dry_run: bool) -> list[str]:
+    if dry_run:
+        return ["<serial>"]
+    out = subprocess.run(
+        ["gdbus", "call", "--session", "--dest", "org.razer", "--object-path",
+         "/org/razer", "--method", "razer.devices.getDevices"],
+        capture_output=True, text=True, timeout=10, check=True,
+    ).stdout
+    return re.findall(r"'([^']+)'", out)
+
+
+def openrazer_cmds(plan: Plan, dry_run: bool) -> list[list[str]]:
+    colour = plan.primary if OPENRAZER_ROLE == "primary" else plan.secondary
+    r, g, b = colour
+    cmds: list[list[str]] = []
+    for serial in openrazer_serials(dry_run):
+        base = ["gdbus", "call", "--session", "--dest", "org.razer",
+                "--object-path", f"/org/razer/device/{serial}", "--method"]
+        if plan.off:
+            cmds.append(base + ["razer.device.lighting.logo.setLogoNone"])
+            cmds.append(base + ["razer.device.lighting.scroll.setScrollNone"])
+        else:
+            rgb = [f"byte {r}", f"byte {g}", f"byte {b}"]
+            cmds.append(base + ["razer.device.lighting.logo.setLogoStatic", *rgb])
+            cmds.append(base + ["razer.device.lighting.scroll.setScrollStatic", *rgb])
+    return cmds
+
+
+BACKEND_TOOL = {"openrgb": "openrgb", "trcc": "trcc"}  # mouse goes through OpenRGB, not OpenRazer
+
+
+def commands_for(backend: str, plan: Plan, dry_run: bool) -> list[list[str]]:
+    if backend == "openrgb":
+        return openrgb_cmds(plan)
+    if backend == "trcc":
+        return trcc_cmds(plan)
+    if backend == "openrazer":
+        return openrazer_cmds(plan, dry_run)
+    raise ValueError(backend)
+
+
+def trcc_daemon_ready(timeout: float = 20.0) -> bool:
+    """trccd.service active and its socket answering (waits a little: it may be (re)starting)."""
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "trccd.service"],
+                                check=False).returncode == 0
+        if active and subprocess.run(["trcc", "daemon-status"], capture_output=True, check=False,
+                                     timeout=15).returncode == 0:
+            return True
+        time.sleep(2)
+    return False
+
+
+def run(cmd: list[str], dry_run: bool) -> bool:
+    printable = " ".join(_quote(c) for c in cmd)
+    if dry_run:
+        print(f"[dry-run] {printable}")
+        return True
+    print(f"[run] {printable}")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"[error] {cmd[0]}: {e}", file=sys.stderr)
+        return False
+    if res.returncode != 0:
+        print(f"[error] {cmd[0]} exited {res.returncode}: {res.stderr.strip()}", file=sys.stderr)
+        return False
+    return True
+
+
+def _quote(s: str) -> str:
+    return s if re.fullmatch(r"[\w@%+=:,./#-]+", s) else "'" + s.replace("'", "'\\''") + "'"
+
+
+# --------------------------------------------------------------------------- state
+
+
+def load_state(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def save_state(path: Path, sig: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(sig, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+# --------------------------------------------------------------------------- main
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--palette", type=Path, default=DEFAULT_PALETTE)
+    p.add_argument("--state", type=Path, default=DEFAULT_STATE)
+    p.add_argument("--override-file", type=Path, default=DEFAULT_OVERRIDE)
+    p.add_argument("--color", metavar="HEX", help="one-shot manual colour for all devices")
+    p.add_argument("--off", action="store_true", help="turn all controllable LEDs off")
+    p.add_argument("--dry-run", action="store_true", help="print commands, touch nothing")
+    p.add_argument("--force", action="store_true", help="apply even if unchanged")
+    p.add_argument(
+        "--backends", default="trcc",   # add openrgb back when OPENRGB_TARGETS has a device
+        help="comma list from: openrgb,trcc,openrazer (default: openrgb,trcc)",
+    )
+    args = p.parse_args(argv)
+    if args.off and args.color:
+        p.error("--off and --color are mutually exclusive")
+    args.backend_list = [b.strip() for b in args.backends.split(",") if b.strip()]
+    bad = [b for b in args.backend_list if b not in BACKEND_TOOL]
+    if bad:
+        p.error(f"unknown backend(s): {', '.join(bad)}")
+    return args
+
+
+def main(argv: list[str]) -> int:
+    """One run at a time: login/resume and day/night flips can fire together."""
+    import fcntl
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(STATE_DIR / "lighting-sync.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _main(argv)
+
+
+def _main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    try:
+        plan = build_plan(args)
+    except PaletteError as e:
+        print(f"[error] {e}", file=sys.stderr)
+        return 1
+
+    print(
+        f"[plan] source={plan.source} mode={plan.mode} off={plan.off} "
+        f"primary={to_hex(plan.primary)} secondary={to_hex(plan.secondary)}"
+    )
+
+    backends = args.backend_list
+    missing = [b for b in backends if not shutil.which(BACKEND_TOOL[b])]
+    if missing:
+        # a device we were asked to theme but can't reach is a failure, not a skip: exit non-zero
+        # and keep no state, so the unit shows it and the next run tries again
+        for b in missing:
+            print(f"[error] {b}: '{BACKEND_TOOL[b]}' not on PATH ({os.environ.get('PATH')})", file=sys.stderr)
+        if not args.dry_run:
+            return 2
+    if "trcc" in backends and not args.dry_run and not trcc_daemon_ready():
+        print("[error] trcc: trccd.service is not running; not calling the CLI (it would spawn a "
+              "second daemon that fights the service for the cooler)", file=sys.stderr)
+        return 2
+
+    sig = plan.signature(backends)
+    if not args.force and load_state(args.state) == sig:
+        print("[skip] unchanged since last successful sync")
+        return 0
+
+    ok = True
+    for b in backends:
+        try:
+            cmds = commands_for(b, plan, args.dry_run)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[error] {b}: {e}", file=sys.stderr)
+            ok = False
+            continue
+        for cmd in cmds:
+            ok = run(cmd, args.dry_run) and ok
+
+    if args.dry_run:
+        print(f"[dry-run] would write state {args.state}: {json.dumps(sig)}")
+        return 0
+    if ok:
+        save_state(args.state, sig)
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

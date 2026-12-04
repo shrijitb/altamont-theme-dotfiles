@@ -1,0 +1,8 @@
+[Unit]
+Description=Render missing Altamont wallpaper loops for the current season (low priority, 7 GB cap)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/rice-wallpaper-build
+Nice=15
+IOSchedulingClass=idle

@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rice-theme"
+version = "0.1.0"
+description = "Cream/forest palette generator and sun-driven day/night switcher for the Hyprland rice"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+rice-theme = "rice_theme.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff", "mypy"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+rice_theme = ["templates/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src"]
+
+# uv-managed interpreter, not /usr/bin/python3: a CachyOS Python bump (3.14 -> 3.15) would
+# otherwise orphan the venv's site-packages and break the service.
+[tool.uv]
+python-preference = "only-managed"

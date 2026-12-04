@@ -1,0 +1,17 @@
+# DRAFT - user unit. Install to ~/.config/systemd/user/
+# User (not system) unit: OpenRGB, trcc and OpenRazer all run unprivileged
+# once their packaged udev rules grant the logged-in seat access (uaccess /
+# plugdev), and the palette lives in $HOME.
+[Unit]
+Description=Apply rice palette to RGB devices (OpenRGB / trcc)
+After=openrgb-server.service cooler-temp.service
+Wants=openrgb-server.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/lighting-sync
+# Hardware can be slow to enumerate after login/resume.
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Post-update self-check for the rice. CachyOS rolls kernels, Hyprland, Qt/Quickshell and Python
+# fast; this runs at login and notifies only when something broke. Read-only and non-intrusive
+# (checks/windows.sh opens test windows, so it is not run here).
+D=~/dotfiles
+problems=()
+note() { problems+=("$1"); }
+
+# A kernel update removes the running kernel's modules: anything not yet loaded (controller, USB, filesystem
+# drivers) fails to load until reboot. RICE_KERNEL_RELEASE pretends to run another kernel (for checks).
+kr=${RICE_KERNEL_RELEASE:-$(uname -r)}
+[ -d "/lib/modules/$kr" ] || note "kernel updated (running $kr, installed $(ls /lib/modules | paste -sd' ' -)): reboot so new drivers can load"
+errs=$(hyprctl configerrors 2>/dev/null | tr -d '[:space:]')
+[ -n "$errs" ] && note "Hyprland config errors (hyprctl configerrors)"
+systemctl --user is-active -q trccd || note "cooler display daemon not running (journalctl --user -u trccd)"
+{ [ -L ~/.local/share/uv/tools/trcc-linux/bin/python ] && ~/.local/share/uv/tools/trcc-linux/bin/python -c "import trcc" 2>/dev/null; } \
+    || note "trcc install broken: uv tool install --reinstall --managed-python trcc-linux"
+systemctl --user is-active -q rice-shell || note "rice-shell is not running (journalctl --user -u rice-shell)"
+for u in rice-theme.service rice-data-ticker.service rice-data-ticker-save.service rice-data-weather.service rice-data-import.service lighting-sync.service lighting-sync-login.service; do
+    systemctl --user is-failed -q "$u" 2>/dev/null && note "$u failed (journalctl --user -u $u)"
+done
+# -L as well as -e: a venv whose uv interpreter vanished is a dangling symlink, not a missing file
+venv_ok() { "$D/$1/.venv/bin/python" -c "import $2" 2>/dev/null; }
+for pair in "theme rice_theme" "data rice_data.cli,yfinance"; do
+    set -- $pair
+    { [ -L "$D/$1/.venv/bin/python" ] || [ -e "$D/$1/.venv/bin/python" ]; } || { note "$1 venv missing: cd $D/$1 && uv sync"; continue; }
+    venv_ok "$1" "$2" || note "$1 venv broken: cd $D/$1 && uv sync"
+done
+for c in base palette; do
+    out=$("$D/checks/$c.sh" 2>/dev/null | grep FAIL)
+    [ -n "$out" ] && note "checks/$c.sh: $(echo "$out" | sed 's/FAIL  //' | paste -sd, -)"
+done
+
+if [ ${#problems[@]} -gt 0 ]; then
+    printf '%s\n' "${problems[@]}"
+    [ -n "$RICE_DOCTOR_QUIET" ] || notify-send -a "Rice doctor" -u normal "Something broke after an update" "$(printf '• %s\n' "${problems[@]}")"
+    exit 1
+fi
+echo "rice-doctor: all good"

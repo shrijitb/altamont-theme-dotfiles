@@ -1,0 +1,10 @@
+[Unit]
+Description=Tick the watchlist refresher every 2 minutes (it decides whether to fetch)
+
+[Timer]
+OnStartupSec=20s
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

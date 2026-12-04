@@ -1,0 +1,11 @@
+[Unit]
+Description=Re-check the rice palette every minute (blends at dawn and dusk)
+
+[Timer]
+OnStartupSec=5s
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

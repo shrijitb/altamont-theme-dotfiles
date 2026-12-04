@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply the RGB theme at login (boards can revert to rainbow after power loss)
+After=trccd.service
+Wants=trccd.service
+
+[Service]
+# user units do not see ~/.local/bin (where uv puts trcc)
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Type=oneshot
+ExecStartPre=/bin/sleep 8
+ExecStart=%h/.local/bin/lighting-sync --force
+TimeoutStartSec=120
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,17 @@
+# DRAFT - user unit. Install to ~/.config/systemd/user/
+# User unit, not system: trcc-linux is designed as "one daemon per user"
+# (socket in $XDG_RUNTIME_DIR) and its udev rules give the seat user access
+# to 0416:8001, so no root is needed at runtime. Consequence: the display is
+# only driven while you are logged in. If you want it from boot, run
+# `sudo loginctl enable-linger <you>` (documented in INSTALL.md, optional).
+[Unit]
+Description=Thermalright 0416:8001 cooler display - CPU temperature via trcc
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cooler-temp --interval 5
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

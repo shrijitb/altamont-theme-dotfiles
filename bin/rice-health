@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# One JSON line of system health for the home tile. Sensors are found by NAME / PCI ID, never by
+# hwmonN or cardN numbers (those renumber between kernels and boots on CachyOS's rolling kernels).
+# CPU %: from two /proc/stat samples 0.5 s apart.
+hw_by_name() { for h in /sys/class/hwmon/hwmon*; do [ "$(cat "$h/name" 2>/dev/null)" = "$1" ] && echo "$h"; done; }
+milli() { [ -r "$1" ] && awk '{printf "%.0f", $1/1000}' "$1" || echo null; }
+
+cpu_hw=$(hw_by_name k10temp | head -1)
+[ -z "$cpu_hw" ] && cpu_hw=$(hw_by_name zenpower | head -1)
+cpu_temp=null
+if [ -n "$cpu_hw" ]; then
+    # prefer the Tctl/Tdie label, else temp1
+    for f in "$cpu_hw"/temp*_label; do
+        case "$(cat "$f" 2>/dev/null)" in Tctl|Tdie) cpu_temp=$(milli "${f%_label}_input"); break;; esac
+    done
+    [ "$cpu_temp" = null ] && cpu_temp=$(milli "$cpu_hw/temp1_input")
+fi
+
+# discrete GPU: the amdgpu hwmon whose PCI device has the most VRAM (skips the iGPU)
+gpu_hw=""; best=0
+for h in $(hw_by_name amdgpu); do
+    v=$(cat "$h/device/mem_info_vram_total" 2>/dev/null || echo 0)
+    [ "$v" -gt "$best" ] && { best=$v; gpu_hw=$h; }
+done
+gpu_temp=null; gpu_busy=null
+if [ -n "$gpu_hw" ]; then
+    for f in "$gpu_hw"/temp*_label; do
+        [ "$(cat "$f" 2>/dev/null)" = edge ] && { gpu_temp=$(milli "${f%_label}_input"); break; }
+    done
+    [ "$gpu_temp" = null ] && gpu_temp=$(milli "$gpu_hw/temp1_input")
+    gpu_busy=$(cat "$gpu_hw/device/gpu_busy_percent" 2>/dev/null || echo null)
+fi
+
+read -r _ a1 b1 c1 d1 e1 f1 g1 _ < /proc/stat; sleep 0.5; read -r _ a2 b2 c2 d2 e2 f2 g2 _ < /proc/stat
+t1=$((a1+b1+c1+d1+e1+f1+g1)); t2=$((a2+b2+c2+d2+e2+f2+g2))
+cpu=$(( (t2-t1) > 0 ? 100 * ((t2-t1) - (d2-d1) - (e2-e1)) / (t2-t1) : 0 ))
+
+mem=$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{printf "{\"used_gb\":%.1f,\"total_gb\":%.1f}", (t-a)/1048576, t/1048576}' /proc/meminfo)
+disk=$(df -P / | awk 'NR==2{printf "{\"used_pct\":%d,\"free_gb\":%.0f}", $5, $4/1048576}')
+
+printf '{"cpu_pct":%s,"cpu_temp":%s,"gpu_pct":%s,"gpu_temp":%s,"mem":%s,"disk":%s}\n' \
+    "$cpu" "$cpu_temp" "$gpu_busy" "$gpu_temp" "$mem" "$disk"

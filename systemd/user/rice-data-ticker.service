@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh watchlist prices for the home tile (throttled: 2 min open, 30 min closed)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/data/.venv/bin/rice-data ticker
+Nice=10

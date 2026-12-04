@@ -1,0 +1,13 @@
+[Unit]
+Description=Re-theme the RGB devices when the palette (day/night) or the override changes
+
+[Path]
+# lighting-sync de-duplicates: palette updates that don't flip day/night cost one quick no-op
+PathChanged=%h/.local/state/rice/palette.json
+PathChanged=%h/.local/state/rice/lighting-override
+Unit=lighting-sync.service
+TriggerLimitIntervalSec=30
+TriggerLimitBurst=10
+
+[Install]
+WantedBy=default.target

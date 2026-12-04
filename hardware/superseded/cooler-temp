@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""cooler-temp: keep the Thermalright digital cooler display showing CPU temp.
+
+DRAFT - not installed. Python 3 stdlib only.
+
+The cooler is USB 0416:8001 ("Nuvoton HID Transfer"), a host-driven LED/
+7-segment controller: it shows nothing unless software on the PC keeps
+pushing frames. The supported Linux driver is trcc-linux (`trcc`), whose
+per-user daemon owns the USB device and renders the segment display.
+The digit/sensor packet format is NOT publicly documented by trcc (its
+PROTOCOL_USBLED.md only covers the colour packet), so this script
+deliberately does not write HID reports itself. Instead it:
+
+  1. reads k10temp Tctl from /sys/class/hwmon (for logging / sanity),
+  2. runs `trcc daemon` as a supervised child (unless one is already up),
+  3. configures the LED device once: temperature source = CPU,
+  4. loops: logs Tctl, exits non-zero if the daemon dies so systemd restarts it.
+
+--once prints the current Tctl and exits (safe; reads /sys only).
+--dry-run prints the trcc commands it would run and reads Tctl, touching
+nothing else.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import FrameType
+
+HWMON_ROOT = Path("/sys/class/hwmon")
+TRCC_KEY = "0416:8001"
+
+
+class SensorError(Exception):
+    pass
+
+
+def find_tctl(root: Path = HWMON_ROOT) -> Path:
+    """Return the tempN_input path labelled Tctl under the k10temp hwmon."""
+    for hw in sorted(root.glob("hwmon*")):
+        try:
+            if (hw / "name").read_text().strip() != "k10temp":
+                continue
+        except OSError:
+            continue
+        labels = sorted(hw.glob("temp*_label"))
+        for label in labels:
+            if label.read_text().strip() == "Tctl":
+                return label.with_name(label.name.replace("_label", "_input"))
+        # Some kernels expose no labels: temp1 is Tctl on k10temp.
+        fallback = hw / "temp1_input"
+        if fallback.exists():
+            return fallback
+    raise SensorError("k10temp Tctl not found under /sys/class/hwmon")
+
+
+def read_celsius(path: Path) -> float:
+    return int(path.read_text().strip()) / 1000.0
+
+
+def trcc(*args: str, dry_run: bool) -> bool:
+    cmd = ["trcc", *args]
+    print(("[dry-run] " if dry_run else "[run] ") + " ".join(cmd), flush=True)
+    if dry_run:
+        return True
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if res.returncode != 0:
+        print(f"[warn] {' '.join(cmd)} -> {res.returncode}: {res.stderr.strip()}",
+              file=sys.stderr, flush=True)
+    return res.returncode == 0
+
+
+def daemon_up() -> bool:
+    res = subprocess.run(["trcc", "daemon-status"], capture_output=True, text=True, timeout=10)
+    return res.returncode == 0
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--once", action="store_true", help="print Tctl and exit")
+    p.add_argument("--dry-run", action="store_true", help="print trcc commands, touch nothing")
+    p.add_argument("--interval", type=float, default=5.0, help="poll seconds (default 5)")
+    p.add_argument("--hwmon-root", type=Path, default=HWMON_ROOT)
+    return p.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    try:
+        tctl = find_tctl(args.hwmon_root)
+        temp = read_celsius(tctl)
+    except (SensorError, OSError, ValueError) as e:
+        print(f"[error] {e}", file=sys.stderr)
+        return 1
+    print(f"[sensor] {tctl} Tctl={temp:.1f}C", flush=True)
+    if args.once:
+        return 0
+
+    if args.dry_run:
+        print("[dry-run] trcc daemon   (spawned as child if `trcc daemon-status` fails)")
+        trcc("led", "temp-source", TRCC_KEY, "cpu", dry_run=True)
+        trcc("led", "toggle", TRCC_KEY, "on", dry_run=True)
+        return 0
+
+    if not shutil.which("trcc"):
+        print("[error] trcc not installed; see INSTALL.md", file=sys.stderr)
+        return 1
+
+    child: subprocess.Popen[bytes] | None = None
+    if not daemon_up():
+        print("[run] trcc daemon", flush=True)
+        child = subprocess.Popen(["trcc", "daemon"])
+        for _ in range(20):
+            if daemon_up():
+                break
+            time.sleep(0.5)
+
+    def stop(signum: int, frame: FrameType | None) -> None:
+        if child and child.poll() is None:
+            child.terminate()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    trcc("led", "temp-source", TRCC_KEY, "cpu", dry_run=False)
+    trcc("led", "toggle", TRCC_KEY, "on", dry_run=False)
+
+    last = temp
+    while True:
+        time.sleep(args.interval)
+        if child is not None and child.poll() is not None:
+            print(f"[error] trcc daemon exited {child.returncode}", file=sys.stderr)
+            return 3
+        try:
+            temp = read_celsius(tctl)
+        except (OSError, ValueError) as e:
+            print(f"[warn] sensor read failed: {e}", file=sys.stderr, flush=True)
+            continue
+        if abs(temp - last) >= 5.0:
+            print(f"[sensor] Tctl={temp:.1f}C", flush=True)
+            last = temp
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

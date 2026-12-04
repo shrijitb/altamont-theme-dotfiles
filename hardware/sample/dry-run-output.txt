@@ -1,0 +1,13 @@
+# python3 -I bin/lighting-sync --dry-run --palette sample/palette.json --state sample/nonexistent-state.json --override-file sample/nonexistent-override
+[plan] source=palette mode=night off=False primary=#7a8b3a secondary=#2f4a2b
+[dry-run] openrgb -d ASUS -m static -c 7A8B3A -d Razer -m static -c 7A8B3A
+[dry-run] trcc led toggle 0416:8001 on
+[dry-run] trcc led mode 0416:8001 static
+[dry-run] trcc led color 0416:8001 #2f4a2b
+[dry-run] would write state sample/nonexistent-state.json: {"off": false, "mode": "night", "primary": "#7a8b3a", "secondary": "#2f4a2b", "backends": ["openrgb", "trcc"]}
+
+# python3 -I bin/cooler-temp --dry-run
+[sensor] /sys/class/hwmon/hwmon2/temp1_input Tctl=43.6C
+[dry-run] trcc daemon   (spawned as child if `trcc daemon-status` fails)
+[dry-run] trcc led temp-source 0416:8001 cpu
+[dry-run] trcc led toggle 0416:8001 on

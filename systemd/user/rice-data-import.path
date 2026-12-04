@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Downloads for a new Fidelity positions export
+
+[Path]
+# fires on any change in Downloads; the importer only acts on a Portfolio_Positions_*.csv it hasn't seen
+PathChanged=%h/Downloads
+Unit=rice-data-import.service
+
+[Install]
+WantedBy=default.target

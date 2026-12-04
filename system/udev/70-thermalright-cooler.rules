@@ -1,0 +1,6 @@
+# Thermalright digital cooler display (Winbond/Nuvoton LED controller, USB 0416:8001).
+# Gives the logged-in user (uaccess) access so trcc can run unprivileged in the user session.
+# Matched by USB vendor:product, never by /dev/hidrawN (those renumber between boots/kernels).
+# Taken from trcc-linux's packaged 70-trcc-lcd.rules, reduced to this one device.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="8001", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0416", ATTR{idProduct}=="8001", MODE="0660", TAG+="uaccess"

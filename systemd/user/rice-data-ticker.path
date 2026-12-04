@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the ticker when the watchlist is saved
+
+[Path]
+PathChanged=%h/.config/rice/watchlist.txt
+Unit=rice-data-ticker-save.service
+
+[Install]
+WantedBy=default.target

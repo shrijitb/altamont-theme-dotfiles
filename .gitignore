@@ -1,0 +1,11 @@
+.env
+*.secret
+__pycache__/
+*.pyc
+.venv/
+cache/
+hypr/config/palette.lua
+theme/.venv/
+hypr/hyprlock.conf
+*.egg-info/
+wallpaper/design/*.png
